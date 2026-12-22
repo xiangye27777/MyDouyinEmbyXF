@@ -784,14 +784,76 @@ func pluginEpisodeLabel(ep plugin.EpisodeItem, idx int) string {
 }
 
 func pluginEpisodeShort(ep plugin.EpisodeItem, idx int) string {
-	if t := strings.TrimSpace(ep.Title); t != "" && len([]rune(t)) <= 8 {
-		return t
+	title := strings.TrimSpace(ep.Title)
+	if code := pluginEpisodeCodePrefix(title); code != "" {
+		return code
+	}
+	if title != "" && len([]rune(title)) <= 8 {
+		return title
 	}
 	no := ep.Number
 	if no <= 0 {
 		no = idx + 1
 	}
 	return strconv.Itoa(no)
+}
+
+// pluginEpisodeCodePrefix returns a leading episode code such as S01E01, E01 or
+// 第1集 so episode buttons show one stable format even when the title after it
+// varies in length.
+func pluginEpisodeCodePrefix(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ""
+	}
+	fields := strings.FieldsFunc(title, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '·' || r == '-' || r == '—' || r == ':' || r == '：'
+	})
+	if len(fields) == 0 {
+		return ""
+	}
+	head := fields[0]
+	up := strings.ToUpper(head)
+	if len(up) >= 2 && up[0] == 'S' {
+		if i := strings.IndexByte(up, 'E'); i > 1 && i < len(up)-1 {
+			digits := true
+			for _, r := range up[1:i] {
+				digits = digits && r >= '0' && r <= '9'
+			}
+			for _, r := range up[i+1:] {
+				digits = digits && r >= '0' && r <= '9'
+			}
+			if digits {
+				return head
+			}
+		}
+	}
+	if len(up) >= 2 && (up[0] == 'E' || (len(up) >= 3 && up[:2] == "EP")) {
+		rest := up[1:]
+		if len(up) >= 3 && up[:2] == "EP" {
+			rest = up[2:]
+		}
+		if rest != "" {
+			digits := true
+			for _, r := range rest {
+				digits = digits && r >= '0' && r <= '9'
+			}
+			if digits {
+				return head
+			}
+		}
+	}
+	if strings.HasPrefix(title, "第") {
+		for _, r := range title {
+			if r == '集' || r == '话' || r == '話' || r == '期' || r == '回' {
+				if i := strings.IndexRune(title, r); i > 0 && i+len(string(r)) <= 8 {
+					return strings.TrimSpace(title[:i+len(string(r))])
+				}
+				break
+			}
+		}
+	}
+	return ""
 }
 
 func pluginLineOptionLabel(l plugin.LineOption) string {

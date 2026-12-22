@@ -147,7 +147,7 @@ func newMockEmbyServer(t *testing.T, prefix string) (*httptest.Server, *mockEmby
 
 	epS1E1 := map[string]any{
 		"Id":                "ep_s1e1",
-		"Name":              "冒险的终点",
+		"Name":              "第 1 集",
 		"Type":              "Episode",
 		"SeriesId":          "ser_frieren",
 		"SeriesName":        "葬送的芙莉莲",
@@ -884,6 +884,9 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if !strings.Contains(resumeCard.Remarks, "S01E03") || resumeCard.ProgressPercent < 40 || resumeCard.PositionSec != 600 || resumeCard.DurationSec != 1440 {
 		t.Fatalf("unexpected resume card fields: %+v", resumeCard)
 	}
+	if !strings.HasPrefix(resumeCard.Remarks, "S01E03 · 杀人魔法") {
+		t.Fatalf("resume card must use unified SxxExx episode prefix: %q", resumeCard.Remarks)
+	}
 	if hf.Sections[1].Title != "接下来播放" || hf.Sections[1].CardAspect != "16:9" {
 		t.Fatalf("unexpected nextup section: %+v", hf.Sections[1])
 	}
@@ -975,6 +978,12 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	}
 	if eps[0].Track != "第 1 季" || !eps[0].Watched || !strings.Contains(eps[0].Title, "已看") {
 		t.Fatalf("unexpected S1E1 episode: %+v", eps[0])
+	}
+	if eps[0].Title != "S01E01 · 已看" {
+		t.Fatalf("generic episode name must not duplicate code: got %q", eps[0].Title)
+	}
+	if eps[2].Title != "S02E01 新的旅程" {
+		t.Fatalf("unified episode title prefix: got %q", eps[2].Title)
 	}
 	if eps[1].Track != "第 1 季" || eps[1].PositionSec != 600 || eps[1].ProgressPercent < 40 {
 		t.Fatalf("unexpected S1E3 episode: %+v", eps[1])

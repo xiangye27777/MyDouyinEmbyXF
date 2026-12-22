@@ -1762,18 +1762,96 @@ function formatSubtitleLabel(s: EmbyMediaStream, fmt: string): string {
 }
 
 function mediaSourceVersionLabel(ms: EmbyMediaSource, index: number): string {
-  if (ms.Name && ms.Name.trim()) return ms.Name.trim();
-  const video = (ms.MediaStreams || []).find((s) => s.Type === "Video");
+  const streams = Array.isArray(ms.MediaStreams) ? ms.MediaStreams : [];
+  const video = streams.find((x) => x && x.Type === "Video");
+  const audio = streams.find((x) => x && x.Type === "Audio" && x.IsDefault) || streams.find((x) => x && x.Type === "Audio");
   const parts: string[] = [];
+
   if (video) {
-    if ((video.Width || 0) >= 3800 || (video.Height || 0) >= 2000) parts.push("4K");
-    else if ((video.Width || 0) >= 1900 || (video.Height || 0) >= 1000) parts.push("1080p");
-    else if ((video.Width || 0) >= 1200 || (video.Height || 0) >= 700) parts.push("720p");
-    if (video.Codec) parts.push(video.Codec.toUpperCase());
+    const w = video.Width || 0;
+    const h = video.Height || 0;
+    const vParts: string[] = [];
+    if (w >= 3800 || h >= 2000) vParts.push("4K");
+    else if (w >= 1900 || h >= 1000) vParts.push("1080p");
+    else if (w >= 1200 || h >= 700) vParts.push("720p");
+    const range = `${video.VideoRangeType || ""} ${video.VideoRange || ""} ${video.DisplayTitle || ""}`.toLowerCase();
+    if (range.includes("dovi") || range.includes("dolby vision")) vParts.push("DoVi");
+    else if (range.includes("hdr")) vParts.push("HDR");
+    const vcodec = (video.Codec || "").toLowerCase();
+    if (vcodec === "hevc" || vcodec === "h265") vParts.push("HEVC");
+    else if (vcodec === "h264" || vcodec === "avc") vParts.push("H.264");
+    else if (vcodec === "av1") vParts.push("AV1");
+    else if (vcodec === "vp9") vParts.push("VP9");
+    else if (vcodec) vParts.push(vcodec.toUpperCase());
+    if (vParts.length > 0) parts.push(vParts.join(" "));
   }
-  if (ms.Container) parts.push(normalizeContainer(ms.Container).toUpperCase());
-  return parts.length > 0 ? parts.join(" ") : `片源 ${index + 1}`;
+
+  if (audio) {
+    const acodec = (audio.Codec || "").toLowerCase();
+    let aname = acodec.toUpperCase();
+    if (acodec === "eac3" || acodec === "e-ac-3") aname = "EAC3";
+    else if (acodec === "ac3" || acodec === "ac-3") aname = "AC3";
+    else if (acodec === "truehd") aname = "TrueHD";
+    else if (acodec.startsWith("dts")) aname = "DTS";
+    else if (acodec === "aac") aname = "AAC";
+    else if (acodec.startsWith("pcm")) aname = "PCM";
+    else if (acodec === "flac") aname = "FLAC";
+    else if (acodec === "opus") aname = "OPUS";
+    const channelText = audioChannelText(audio);
+    const audioParts: string[] = [];
+    if (aname) audioParts.push(aname);
+    if (channelText) audioParts.push(channelText);
+    const profile = `${audio.Profile || ""} ${audio.DisplayTitle || ""} ${audio.Title || ""}`.toLowerCase();
+    if (profile.includes("atmos")) audioParts.push("Atmos");
+    if (audioParts.length > 0) parts.push(audioParts.join(" "));
+  }
+
+  if (ms.Size && ms.Size >= 1_000_000_000) {
+    parts.push(`${(ms.Size / 1_000_000_000).toFixed(1)}G`);
+  } else if (ms.Size && ms.Size >= 1_000_000) {
+    parts.push(`${Math.round(ms.Size / 1_000_000)}M`);
+  }
+
+  if (parts.length > 0) return parts.join(" · ");
+  const fallback = mediaSourceContainerLabel(ms.Container);
+  return fallback || `片源 ${index + 1}`;
 }
+
+function audioChannelText(audio: EmbyMediaStream): string {
+  const raw = (audio.ChannelLayout || "").trim();
+  if (raw) {
+    const m = raw.match(/^([0-9]+(?:\.[0-9]+)?)/);
+    if (m) return m[1];
+  }
+  switch (audio.Channels) {
+    case 1:
+      return "1.0";
+    case 2:
+      return "2.0";
+    case 6:
+      return "5.1";
+    case 8:
+      return "7.1";
+    default:
+      return audio.Channels ? `${audio.Channels}ch` : "";
+  }
+}
+
+function mediaSourceContainerLabel(container?: string): string {
+  const c = normalizeContainer(container || "");
+  switch (c) {
+    case "matroska":
+    case "mkv":
+      return "MKV";
+    case "mp4":
+      return "MP4";
+    case "ts":
+      return "TS";
+    default:
+      return c ? c.toUpperCase() : "";
+  }
+}
+
 
 function buildHlsUrl(
   conn: ActiveConnection,
@@ -2067,7 +2145,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
       lines.push({
         id: `hls1080:${ms.Id}`,
         provider_id: `hls1080:${ms.Id}`,
-        label: mediaSources.length > 1 && i > 0 ? `服务器转码 1080p · ${verLabel}` : "服务器转码 1080p",
+        label: mediaSources.length > 1 && i > 0 ? `服务器转码 · 1080p · ${verLabel}` : "服务器转码 · 1080p",
         url: hls1080Url,
         url_kind: "hls",
         preference_weight: (directFirst ? 60 : 100) - i * 5,
@@ -2082,7 +2160,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
       lines.push({
         id: `hls720:${ms.Id}`,
         provider_id: `hls720:${ms.Id}`,
-        label: mediaSources.length > 1 && i > 0 ? `服务器转码 720p · ${verLabel}` : "服务器转码 720p",
+        label: mediaSources.length > 1 && i > 0 ? `服务器转码 · 720p · ${verLabel}` : "服务器转码 · 720p",
         url: hls720Url,
         url_kind: "hls",
         preference_weight: (directFirst ? 50 : 90) - i * 5,

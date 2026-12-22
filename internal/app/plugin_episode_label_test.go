@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	"douyin/internal/media"
 	"douyin/internal/plugin"
 )
 
@@ -64,5 +65,25 @@ func TestPluginKindLabelsForEmbyKinds(t *testing.T) {
 		if got := pluginKindLabel(kind); got != want {
 			t.Fatalf("pluginKindLabel(%q) = %q, want %q", kind, got, want)
 		}
+	}
+}
+
+func TestPluginEmbeddedSubtitleMatching(t *testing.T) {
+	subs := []media.SubtitleTrack{
+		{TrackNum: 2, Language: "zh-Hans", Label: "简体中文 · Simplified"},
+		{TrackNum: 3, Language: "en-GB", Label: "English · British"},
+		{TrackNum: 4, Language: "de", Label: "Deutsch"},
+	}
+	if got := pluginFindEmbeddedSubtitle(subs, plugin.SubtitleTrack{Lang: "chi", Label: "简体中文"}); got != 2 {
+		t.Fatalf("Chinese match = %d, want 2", got)
+	}
+	if got := pluginFindEmbeddedSubtitle(subs, plugin.SubtitleTrack{Lang: "eng", Label: "英语（英国）"}); got != 3 {
+		t.Fatalf("English match = %d, want 3", got)
+	}
+	if got := pluginFindEmbeddedSubtitle(subs, plugin.SubtitleTrack{Lang: "ger", Label: "德语"}); got != 4 {
+		t.Fatalf("German match = %d, want 4", got)
+	}
+	if got := pluginFindEmbeddedSubtitle(subs, plugin.SubtitleTrack{Lang: "jpn", Label: "日语"}); got != 0 {
+		t.Fatalf("unmatched language = %d, want 0", got)
 	}
 }

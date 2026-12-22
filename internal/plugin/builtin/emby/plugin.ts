@@ -22,6 +22,7 @@ import {
   embyRequest,
   fetchUserViews,
   formatEpisodeCode,
+  formatEpisodeLabel,
   getActiveConn,
   getActiveToken,
   getCachedItemSummary,
@@ -292,15 +293,23 @@ function extractVideoSpecs(item: EmbyItem): string[] {
 }
 
 function itemContentKind(item: EmbyItem): string {
-  switch ((item.Type || "").toLowerCase()) {
+  const type = (item.Type || "").toLowerCase();
+  if (type === "boxset") return "boxset";
+  const genres = Array.isArray(item.Genres) ? item.Genres.join(" ").toLowerCase() : "";
+  const isAnime = /动画|动漫|anime|animation/.test(genres);
+  const isVariety = /综艺|真人秀|脱口秀|相声|variety|reality/.test(genres);
+  const isDoc = /纪录|记录|documentary/.test(genres);
+  switch (type) {
     case "movie":
+      if (isAnime) return "anime_movie";
+      if (isDoc) return "documentary";
       return "movie";
     case "series":
-      return "series";
     case "episode":
-      return "episode";
-    case "boxset":
-      return "boxset";
+      if (isAnime) return "anime";
+      if (isVariety) return "variety";
+      if (isDoc) return "documentary";
+      return "tv";
     default:
       return "video";
   }
@@ -311,7 +320,7 @@ function mapEmbyItemToCard(conn: ActiveConnection, item: EmbyItem, opts?: { land
 
   const isEpisode = item.Type === "Episode";
   const cardEpNum = isEpisode ? resolveEpisodeNumber(item, 0) : 0;
-  const epCode = isEpisode ? formatEpisodeCode(item.ParentIndexNumber || 1, cardEpNum) : "";
+  const epCode = isEpisode ? formatEpisodeLabel(item.ParentIndexNumber, cardEpNum) : "";
   const title = isEpisode && item.SeriesName ? item.SeriesName : item.Name;
   const specs = extractVideoSpecs(item);
   const posSec = ticksToSec(item.UserData?.PlaybackPositionTicks);
@@ -321,7 +330,7 @@ function mapEmbyItemToCard(conn: ActiveConnection, item: EmbyItem, opts?: { land
 
   const remarkParts: string[] = [];
   if (epCode) {
-    const epName = cleanEpisodeDisplayName(item.Name, cardEpNum);
+    const epName = cleanEpisodeDisplayName(item.Name, cardEpNum, item.ParentIndexNumber);
     remarkParts.push(epName ? `${epCode} · ${epName}` : epCode);
   } else if (item.Type === "BoxSet" && (item.ChildCount || item.RecursiveItemCount)) {
     remarkParts.push(`共 ${item.ChildCount || item.RecursiveItemCount} 部`);
@@ -1373,7 +1382,7 @@ export async function detail(itemId: string) {
 function parseEpisodeNumberFromName(name: string): number {
   const raw = (name || "").trim();
   if (!raw) return 0;
-  let m = raw.match(/^第\s*(\d+)\s*[集话話回期]/);
+  let m = raw.match(/^第\s*\d+\s*季\s*第\s*(\d+)\s*[集话話回期]/) || raw.match(/^第\s*(\d+)\s*[集话話回期]/);
   if (m) return Number.parseInt(m[1], 10) || 0;
   m = raw.match(/^S\d+\s*[._-]?\s*E(\d+)\b/i) || raw.match(/^EP?\s*[._-]?\s*(\d+)\b/i);
   if (m) return Number.parseInt(m[1], 10) || 0;
@@ -1392,7 +1401,7 @@ function resolveEpisodeNumber(ep: EmbyItem, fallback: number): number {
 // Remove an episode-number marker from the server-provided episode name when
 // it duplicates the unified code prefix (e.g. Name "第 1 集" + code S01E01).
 // Titles with real wording after the marker keep the wording only.
-function cleanEpisodeDisplayName(name: string | undefined, num: number): string {
+function cleanEpisodeDisplayName(name: string | undefined, num: number, seasonNum?: number): string {
   let raw = (name || "").trim();
   if (!raw) return "";
   const stripOnce = (re: RegExp): boolean => {
@@ -1402,12 +1411,14 @@ function cleanEpisodeDisplayName(name: string | undefined, num: number): string 
     return true;
   };
   const marker = `0*${num}`;
+  const seasonMarker = seasonNum !== undefined && seasonNum > 0 ? `第\\s*${seasonNum}\\s*季\\s*` : "";
   const sameNumber =
-    new RegExp(`^第\\s*${marker}\\s*[集话話回](?![\\d])`).test(raw) ||
+    new RegExp(`^${seasonMarker}第\\s*${marker}\\s*[集话話回](?![\\d])`).test(raw) ||
     new RegExp(`^E(?:P)?\\s*${marker}(?![\\d])`, "i").test(raw) ||
     new RegExp(`^S\\d+\\s*[._-]?\\s*E${marker}(?![\\d])`, "i").test(raw);
   if (sameNumber) {
-    stripOnce(new RegExp(`^S\\d+\\s*[._-]?\\s*E${marker}(?![\\d])`, "i")) ||
+    stripOnce(new RegExp(`^${seasonMarker}第\\s*${marker}\\s*[集话話回]`)) ||
+      stripOnce(new RegExp(`^S\\d+\\s*[._-]?\\s*E${marker}(?![\\d])`, "i")) ||
       stripOnce(new RegExp(`^E(?:P)?\\s*${marker}(?![\\d])`, "i")) ||
       stripOnce(new RegExp(`^第\\s*${marker}\\s*[集话話回]`));
   }
@@ -1417,9 +1428,9 @@ function cleanEpisodeDisplayName(name: string | undefined, num: number): string 
   return raw;
 }
 
-function formatEpisodeTitle(ep: EmbyItem, seasonNum: number, num: number): string {
-  const code = formatEpisodeCode(seasonNum, num) || `E${pad2(num)}`;
-  const name = cleanEpisodeDisplayName(ep.Name, num);
+function formatEpisodeTitle(ep: EmbyItem, seasonNum: number | undefined, num: number): string {
+  const code = formatEpisodeLabel(seasonNum, num) || `第${num}集`;
+  const name = cleanEpisodeDisplayName(ep.Name, num, seasonNum);
   const base = name ? `${code} ${name}` : code;
   const pct = calcProgressPercent(ep.UserData, ep.RunTimeTicks || ep.MediaSources?.[0]?.RunTimeTicks);
   if (ep.UserData?.Played) {
@@ -1498,7 +1509,7 @@ export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
       cacheItemSummary(ep);
       episodeOrder.push(ep.Id);
 
-      const sNum = ep.ParentIndexNumber ?? 1;
+      const sNum = ep.ParentIndexNumber;
       const eNum = resolveEpisodeNumber(ep, idx + 1);
       const track =
         (ep.SeasonId && seasonNameById.get(ep.SeasonId)) ||
@@ -1515,7 +1526,7 @@ export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
         id: ep.Id,
         number: eNum,
         track,
-        key: formatEpisodeCode(sNum, eNum),
+        key: formatEpisodeCode(sNum || 1, eNum),
         title: formatEpisodeTitle(ep, sNum, eNum),
         token: ep.Id,
         playback_count: Array.isArray(ep.MediaSources) && ep.MediaSources.length > 0 ? ep.MediaSources.length : 1,
@@ -1557,13 +1568,13 @@ export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
 
   const durTicks = item.RunTimeTicks || item.MediaSources?.[0]?.RunTimeTicks;
   const eNum = resolveEpisodeNumber(item, 1);
-  const sNum = item.ParentIndexNumber ?? 1;
+  const sNum = item.ParentIndexNumber;
   return [
     {
       id: item.Id,
       number: eNum,
-      track: item.Type === "Episode" ? (item.SeasonName || `第 ${sNum} 季`) : "正片",
-      key: item.Type === "Episode" ? formatEpisodeCode(sNum, eNum) : "movie",
+      track: item.Type === "Episode" ? (item.SeasonName || `第 ${sNum || 1} 季`) : "正片",
+      key: item.Type === "Episode" ? formatEpisodeCode(sNum || 1, eNum) : "movie",
       title: item.Type === "Episode" ? formatEpisodeTitle(item, sNum, eNum) : formatSingleMovieTitle(item),
       token: item.Id,
       playback_count: Array.isArray(item.MediaSources) && item.MediaSources.length > 0 ? item.MediaSources.length : 1,
@@ -2126,11 +2137,11 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
   }
 
   const displayNum = item?.Type === "Episode" ? resolveEpisodeNumber(item, 1) : 0;
-  const displaySeason = item?.ParentIndexNumber ?? 1;
-  const displayEpisodeName = item?.Type === "Episode" ? cleanEpisodeDisplayName(item.Name, displayNum) : (item?.Name || "");
+  const displaySeason = item?.ParentIndexNumber;
+  const displayEpisodeName = item?.Type === "Episode" ? cleanEpisodeDisplayName(item.Name, displayNum, displaySeason) : (item?.Name || "");
   const displayName = item
     ? item.Type === "Episode" && item.SeriesName
-      ? `${item.SeriesName} ${formatEpisodeCode(displaySeason, displayNum)} ${displayEpisodeName}`.trim()
+      ? `${item.SeriesName} ${formatEpisodeLabel(displaySeason, displayNum)} ${displayEpisodeName}`.trim()
       : item.Name
     : itemId;
 

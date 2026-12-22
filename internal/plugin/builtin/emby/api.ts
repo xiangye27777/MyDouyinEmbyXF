@@ -861,6 +861,14 @@ export function pad2(n: number): string {
   return v < 10 ? `0${v}` : String(v);
 }
 
+export function formatEpisodeLabel(seasonNum?: number, epNum?: number): string {
+  if (epNum === undefined || epNum <= 0) return "";
+  if (seasonNum !== undefined && seasonNum > 0) {
+    return `第${seasonNum}季 第${epNum}集`;
+  }
+  return `第${epNum}集`;
+}
+
 export function formatEpisodeCode(seasonNum?: number, epNum?: number): string {
   if (seasonNum !== undefined && epNum !== undefined && epNum > 0) {
     return `S${pad2(seasonNum)}E${pad2(epNum)}`;

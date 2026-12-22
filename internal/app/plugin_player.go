@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -806,6 +807,14 @@ func pluginEpisodeCodePrefix(title string) string {
 	if title == "" {
 		return ""
 	}
+	// Chinese season+episode (第1季 第1集) or episode-only (第1集) prefix, as
+	// produced by Emby plugin titles and old history labels.
+	if m := regexp.MustCompile(`^第\s*(\d+)\s*季\s*第\s*(\d+)\s*([集话話回期])`).FindStringSubmatch(title); m != nil {
+		return "第" + m[1] + "季 第" + m[2] + m[3]
+	}
+	if m := regexp.MustCompile(`^第\s*(\d+)\s*([集话話回期])`).FindStringSubmatch(title); m != nil {
+		return "第" + m[1] + m[2]
+	}
 	fields := strings.FieldsFunc(title, func(r rune) bool {
 		return r == ' ' || r == '\t' || r == '·' || r == '-' || r == '—' || r == ':' || r == '：'
 	})
@@ -840,16 +849,6 @@ func pluginEpisodeCodePrefix(title string) string {
 			}
 			if digits {
 				return head
-			}
-		}
-	}
-	if strings.HasPrefix(title, "第") {
-		for _, r := range title {
-			if r == '集' || r == '话' || r == '話' || r == '期' || r == '回' {
-				if i := strings.IndexRune(title, r); i > 0 && i+len(string(r)) <= 8 {
-					return strings.TrimSpace(title[:i+len(string(r))])
-				}
-				break
 			}
 		}
 	}
@@ -3094,8 +3093,22 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 
 			start := pl.epGroup * pluginPlayerEpisodeGroupSize
 			end := min(total, start+pluginPlayerEpisodeGroupSize)
+			maxLabelRunes := 0
+			for _, di := range displayIndices[start:end] {
+				if n := len([]rune(pluginEpisodeShort(pl.episodes[di], di))); n > maxLabelRunes {
+					maxLabelRunes = n
+				}
+			}
 			cols := max(3, min(5, int((drawerW-24+8)/64)))
+			if maxLabelRunes > 5 {
+				// Chinese season+episode labels (第1季 第1集) need wider cells.
+				cols = max(2, min(cols, 3))
+			}
 			cellW := max(48, (drawerW-24-barGutter-float32(cols-1)*8)/float32(cols))
+			epFont := float32(12.5)
+			if maxLabelRunes > 5 && (drawerW-24-barGutter-float32(cols-1)*8)/float32(cols) < float32(maxLabelRunes)*12.5 {
+				epFont = 10.5
+			}
 
 			for i := start; i < end; i += cols {
 				rowEnd := min(end, i+cols)
@@ -3114,7 +3127,7 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 							eb.Background(onOff(eb.Hovered(), pal.hover, pal.pillBg)).Border(1, pal.hairline)
 						}
 						eb.Children(func() {
-							rawText(c, shortLbl).FontSize(12.5).FontWeight(onOff(active, 700, 500)).
+							rawText(c, shortLbl).FontSize(epFont).FontWeight(onOff(active, 700, 500)).
 								TextColor(onOff(active, white, pal.text)).SingleLine()
 						})
 						if eb.Clicked() {

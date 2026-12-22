@@ -11,6 +11,8 @@ func TestPluginEpisodeShortUsesUniformCodePrefix(t *testing.T) {
 		item plugin.EpisodeItem
 		want string
 	}{
+		{plugin.EpisodeItem{Number: 1, Title: "第1季 第1集 事故"}, "第1季 第1集"},
+		{plugin.EpisodeItem{Number: 3, Title: "第3集 标题"}, "第3集"},
 		{plugin.EpisodeItem{Number: 1, Title: "S01E01"}, "S01E01"},
 		{plugin.EpisodeItem{Number: 11, Title: "S01E11 发现杜翠雀的秘密"}, "S01E11"},
 		{plugin.EpisodeItem{Number: 2, Title: "E02 事故"}, "E02"},
@@ -30,16 +32,37 @@ func TestPluginHistoryEpisodeBadgeNormalizesOldLabels(t *testing.T) {
 		entry plugin.HistoryEntry
 		want  string
 	}{
-		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 事故 · 0%"}, "S01E01 事故 · 0%"},
-		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 105, EpisodeTitle: "E105 出发前跟你们说些事 · 61%"}, "S01E105 出发前跟你们说些事 · 61%"},
-		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集 · 0%"}, "S01E01 · 0%"},
-		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "S01E01 事故 · 23%"}, "S01E01 事故 · 23%"},
-		{plugin.HistoryEntry{ContentKind: "series", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集 · 0%"}, "S01E01 · 0%"},
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 事故 · 0%"}, "第1季 第1集 事故 · 0%"},
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 105, EpisodeTitle: "E105 出发前跟你们说些事 · 61%"}, "第1季 第105集 出发前跟你们说些事 · 61%"},
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集 · 0%"}, "第1季 第1集 · 0%"},
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "S01E01 事故 · 23%"}, "第1季 第1集 事故 · 23%"},
+		{plugin.HistoryEntry{ContentKind: "tv", EpisodeNum: 1, EpisodeTitle: "第1季 第1集 事故 · 23%"}, "第1季 第1集 事故 · 23%"},
+		{plugin.HistoryEntry{ContentKind: "tv", EpisodeNum: 2, EpisodeTitle: "第2集 · 已看"}, "第2集 · 已看"},
+		{plugin.HistoryEntry{ContentKind: "series", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集 · 0%"}, "第1季 第1集 · 0%"},
 		{plugin.HistoryEntry{ContentKind: "movie", EpisodeNum: 1, EpisodeTitle: "电影"}, "电影"},
 	}
 	for _, tc := range cases {
 		if got := pluginHistoryEpisodeBadge(tc.entry); got != tc.want {
 			t.Fatalf("pluginHistoryEpisodeBadge(%+v) = %q, want %q", tc.entry, got, tc.want)
+		}
+	}
+}
+
+func TestPluginKindLabelsForEmbyKinds(t *testing.T) {
+	cases := map[string]string{
+		"movie":       "电影",
+		"anime_movie": "动画电影",
+		"documentary": "纪录片",
+		"tv":          "电视剧",
+		"series":      "电视剧",
+		"episode":     "电视剧",
+		"anime":       "动漫",
+		"variety":     "综艺",
+		"boxset":      "合集",
+	}
+	for kind, want := range cases {
+		if got := pluginKindLabel(kind); got != want {
+			t.Fatalf("pluginKindLabel(%q) = %q, want %q", kind, got, want)
 		}
 	}
 }

@@ -881,11 +881,11 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 		t.Fatalf("unexpected resume section: %+v", hf.Sections[0])
 	}
 	resumeCard := hf.Sections[0].Cards[0]
-	if !strings.Contains(resumeCard.Remarks, "S01E03") || resumeCard.ProgressPercent < 40 || resumeCard.PositionSec != 600 || resumeCard.DurationSec != 1440 {
+	if !strings.Contains(resumeCard.Remarks, "第1季 第3集") || resumeCard.ProgressPercent < 40 || resumeCard.PositionSec != 600 || resumeCard.DurationSec != 1440 {
 		t.Fatalf("unexpected resume card fields: %+v", resumeCard)
 	}
-	if !strings.HasPrefix(resumeCard.Remarks, "S01E03 · 杀人魔法") {
-		t.Fatalf("resume card must use unified SxxExx episode prefix: %q", resumeCard.Remarks)
+	if !strings.HasPrefix(resumeCard.Remarks, "第1季 第3集 · 杀人魔法") {
+		t.Fatalf("resume card must use unified season+episode label: %q", resumeCard.Remarks)
 	}
 	if hf.Sections[1].Title != "接下来播放" || hf.Sections[1].CardAspect != "16:9" {
 		t.Fatalf("unexpected nextup section: %+v", hf.Sections[1])
@@ -979,11 +979,14 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if eps[0].Track != "第 1 季" || !eps[0].Watched || !strings.Contains(eps[0].Title, "已看") {
 		t.Fatalf("unexpected S1E1 episode: %+v", eps[0])
 	}
-	if eps[0].Title != "S01E01 · 已看" {
+	if eps[0].Title != "第1季 第1集 · 已看" {
 		t.Fatalf("generic episode name must not duplicate code: got %q", eps[0].Title)
 	}
-	if eps[2].Title != "S02E01 新的旅程" {
+	if eps[2].Title != "第2季 第1集 新的旅程" {
 		t.Fatalf("unified episode title prefix: got %q", eps[2].Title)
+	}
+	if eps[3].Title != "第1集 特别篇前瞻" {
+		t.Fatalf("episode without season must omit season: got %q", eps[3].Title)
 	}
 	if eps[1].Track != "第 1 季" || eps[1].PositionSec != 600 || eps[1].ProgressPercent < 40 {
 		t.Fatalf("unexpected S1E3 episode: %+v", eps[1])

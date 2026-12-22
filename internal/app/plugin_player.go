@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -784,14 +785,74 @@ func pluginEpisodeLabel(ep plugin.EpisodeItem, idx int) string {
 }
 
 func pluginEpisodeShort(ep plugin.EpisodeItem, idx int) string {
-	if t := strings.TrimSpace(ep.Title); t != "" && len([]rune(t)) <= 8 {
-		return t
+	title := strings.TrimSpace(ep.Title)
+	if code := pluginEpisodeCodePrefix(title); code != "" {
+		return code
+	}
+	if title != "" && len([]rune(title)) <= 8 {
+		return title
 	}
 	no := ep.Number
 	if no <= 0 {
 		no = idx + 1
 	}
 	return strconv.Itoa(no)
+}
+
+// pluginEpisodeCodePrefix returns a leading episode code such as S01E01, E01 or
+// 第1集 so episode buttons show one stable format even when the title after it
+// varies in length.
+func pluginEpisodeCodePrefix(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return ""
+	}
+	// Chinese season+episode (第1季 第1集) or episode-only (第1集) prefix, as
+	// produced by Emby plugin titles and old history labels.
+	if m := regexp.MustCompile(`^第\s*(\d+)\s*季\s*第\s*(\d+)\s*([集话話回期])`).FindStringSubmatch(title); m != nil {
+		return "第" + m[1] + "季 第" + m[2] + m[3]
+	}
+	if m := regexp.MustCompile(`^第\s*(\d+)\s*([集话話回期])`).FindStringSubmatch(title); m != nil {
+		return "第" + m[1] + m[2]
+	}
+	fields := strings.FieldsFunc(title, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '·' || r == '-' || r == '—' || r == ':' || r == '：'
+	})
+	if len(fields) == 0 {
+		return ""
+	}
+	head := fields[0]
+	up := strings.ToUpper(head)
+	if len(up) >= 2 && up[0] == 'S' {
+		if i := strings.IndexByte(up, 'E'); i > 1 && i < len(up)-1 {
+			digits := true
+			for _, r := range up[1:i] {
+				digits = digits && r >= '0' && r <= '9'
+			}
+			for _, r := range up[i+1:] {
+				digits = digits && r >= '0' && r <= '9'
+			}
+			if digits {
+				return head
+			}
+		}
+	}
+	if len(up) >= 2 && (up[0] == 'E' || (len(up) >= 3 && up[:2] == "EP")) {
+		rest := up[1:]
+		if len(up) >= 3 && up[:2] == "EP" {
+			rest = up[2:]
+		}
+		if rest != "" {
+			digits := true
+			for _, r := range rest {
+				digits = digits && r >= '0' && r <= '9'
+			}
+			if digits {
+				return head
+			}
+		}
+	}
+	return ""
 }
 
 func pluginLineOptionLabel(l plugin.LineOption) string {
@@ -3032,8 +3093,22 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 
 			start := pl.epGroup * pluginPlayerEpisodeGroupSize
 			end := min(total, start+pluginPlayerEpisodeGroupSize)
+			maxLabelRunes := 0
+			for _, di := range displayIndices[start:end] {
+				if n := len([]rune(pluginEpisodeShort(pl.episodes[di], di))); n > maxLabelRunes {
+					maxLabelRunes = n
+				}
+			}
 			cols := max(3, min(5, int((drawerW-24+8)/64)))
+			if maxLabelRunes > 5 {
+				// Chinese season+episode labels (第1季 第1集) need wider cells.
+				cols = max(2, min(cols, 3))
+			}
 			cellW := max(48, (drawerW-24-barGutter-float32(cols-1)*8)/float32(cols))
+			epFont := float32(12.5)
+			if maxLabelRunes > 5 && (drawerW-24-barGutter-float32(cols-1)*8)/float32(cols) < float32(maxLabelRunes)*12.5 {
+				epFont = 10.5
+			}
 
 			for i := start; i < end; i += cols {
 				rowEnd := min(end, i+cols)
@@ -3052,7 +3127,7 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 							eb.Background(onOff(eb.Hovered(), pal.hover, pal.pillBg)).Border(1, pal.hairline)
 						}
 						eb.Children(func() {
-							rawText(c, shortLbl).FontSize(12.5).FontWeight(onOff(active, 700, 500)).
+							rawText(c, shortLbl).FontSize(epFont).FontWeight(onOff(active, 700, 500)).
 								TextColor(onOff(active, white, pal.text)).SingleLine()
 						})
 						if eb.Clicked() {
@@ -3737,6 +3812,9 @@ func (a *app) pluginSubtitleMenu(c *ui.Context, p *pluginApp, pl *pluginPlayer) 
 				for i, tr := range pl.subTracks {
 					idx := i
 					track := tr
+					if len(pl.mkvSubTracks) > 0 && pluginEmbeddedHasTrack(pl.mkvSubTracks, track) {
+						continue
+					}
 					lbl := pluginFirstNonEmpty(track.Label, track.Lang, fmt.Sprintf("字幕 %d", idx+1))
 					on := !a.aiSub.on && pl.embedSubNum == 0 && idx == pl.subIdx
 					row := ui.ButtonBase(c.Key(fmt.Sprintf("%s-sub-ext:%d:%s", prefix, idx, track.ID))).

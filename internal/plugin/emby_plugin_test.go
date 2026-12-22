@@ -147,7 +147,7 @@ func newMockEmbyServer(t *testing.T, prefix string) (*httptest.Server, *mockEmby
 
 	epS1E1 := map[string]any{
 		"Id":                "ep_s1e1",
-		"Name":              "冒险的终点",
+		"Name":              "第 1 集",
 		"Type":              "Episode",
 		"SeriesId":          "ser_frieren",
 		"SeriesName":        "葬送的芙莉莲",
@@ -378,6 +378,11 @@ func newMockEmbyServer(t *testing.T, prefix string) (*httptest.Server, *mockEmby
 			})
 			return
 
+		case strings.HasSuffix(p, "/master.m3u8"):
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\nhttps://cdn.example.test/ep/master.m3u8\n")
+			return
+
 		case strings.HasPrefix(p, "/Items/") && strings.HasSuffix(p, "/Similar"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Items": []map[string]any{movieSparse},
@@ -543,7 +548,7 @@ func TestEmbyManifestBundleIconAndSeedMarket(t *testing.T) {
 	if err := json.Unmarshal(b.ManifestJSON, &m); err != nil {
 		t.Fatalf("unmarshal emby manifest: %v", err)
 	}
-	if m.ID != "emby" || m.Version != "0.1.0" || m.Name != "MyEmby" || m.Label != "Emby" {
+	if m.ID != "emby" || m.Version != "0.1.1" || m.Name != "MyEmby" || m.Label != "Emby" {
 		t.Fatalf("unexpected emby manifest identity: %+v", m)
 	}
 	if m.Group != GroupVODDrama || m.AccentColor != "#52B54B" {
@@ -761,7 +766,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	embyLog.mu.Lock()
 	hasDeviceAuth := false
 	for _, h := range embyLog.authHeaders {
-		if strings.Contains(h, `Client="MyDouyin"`) && strings.Contains(h, `Device="MyDouyin"`) && strings.Contains(h, `DeviceId="`) && strings.Contains(h, `Version="0.1.0"`) {
+		if strings.Contains(h, `Client="MyDouyin"`) && strings.Contains(h, `Device="MyDouyin"`) && strings.Contains(h, `DeviceId="`) && strings.Contains(h, `Version="0.1.1"`) {
 			hasDeviceAuth = true
 			break
 		}
@@ -876,8 +881,11 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 		t.Fatalf("unexpected resume section: %+v", hf.Sections[0])
 	}
 	resumeCard := hf.Sections[0].Cards[0]
-	if !strings.Contains(resumeCard.Remarks, "S01E03") || resumeCard.ProgressPercent < 40 || resumeCard.PositionSec != 600 || resumeCard.DurationSec != 1440 {
+	if !strings.Contains(resumeCard.Remarks, "第1季 第3集") || resumeCard.ProgressPercent < 40 || resumeCard.PositionSec != 600 || resumeCard.DurationSec != 1440 {
 		t.Fatalf("unexpected resume card fields: %+v", resumeCard)
+	}
+	if !strings.HasPrefix(resumeCard.Remarks, "第1季 第3集 · 杀人魔法") {
+		t.Fatalf("resume card must use unified season+episode label: %q", resumeCard.Remarks)
 	}
 	if hf.Sections[1].Title != "接下来播放" || hf.Sections[1].CardAspect != "16:9" {
 		t.Fatalf("unexpected nextup section: %+v", hf.Sections[1])
@@ -971,6 +979,15 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if eps[0].Track != "第 1 季" || !eps[0].Watched || !strings.Contains(eps[0].Title, "已看") {
 		t.Fatalf("unexpected S1E1 episode: %+v", eps[0])
 	}
+	if eps[0].Title != "第1季 第1集 · 已看" {
+		t.Fatalf("generic episode name must not duplicate code: got %q", eps[0].Title)
+	}
+	if eps[2].Title != "第2季 第1集 新的旅程" {
+		t.Fatalf("unified episode title prefix: got %q", eps[2].Title)
+	}
+	if eps[3].Title != "第1集 特别篇前瞻" {
+		t.Fatalf("episode without season must omit season: got %q", eps[3].Title)
+	}
 	if eps[1].Track != "第 1 季" || eps[1].PositionSec != 600 || eps[1].ProgressPercent < 40 {
 		t.Fatalf("unexpected S1E3 episode: %+v", eps[1])
 	}
@@ -1055,8 +1072,11 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePlayable(mov_dune): %v", err)
 	}
-	if stream.URLKind != "mkv" || !strings.Contains(stream.StreamURL, "/videos/mov_dune/stream.mkv") || !strings.Contains(stream.StreamURL, "MediaSourceId=ms_4k") {
+	if stream.URLKind != "mkv" || !strings.Contains(stream.StreamURL, "/Videos/mov_dune/stream.mkv") || !strings.Contains(stream.StreamURL, "MediaSourceId=ms_4k") {
 		t.Fatalf("expected 4K DirectPlay MKV stream first, got kind=%q url=%q", stream.URLKind, stream.StreamURL)
+	}
+	if auth, ok := inst.(OriginAuthorizer); !ok || !auth.IsConfiguredOrigin(&url.URL{Scheme: "https", Host: "cdn.example.test"}) {
+		t.Fatalf("expected HLS CDN playlist origin to be authorized for playback")
 	}
 	if stream.ResumePositionSec != 1800 || stream.DurationSec != 9960 || stream.PlaySessionID != "ps_session_9001" || stream.MediaSourceID != "ms_4k" {
 		t.Fatalf("unexpected playback session/resume metadata: %+v", stream)
@@ -1098,7 +1118,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePlayable(transcode_first): %v", err)
 	}
-	if transcodeStream.URLKind != "hls" || !strings.Contains(transcodeStream.StreamURL, "MaxStreamingBitrate=8000000") {
+	if transcodeStream.URLKind != "hls" || !strings.Contains(transcodeStream.StreamURL, "/Videos/mov_dune/master.m3u8") || !strings.Contains(transcodeStream.StreamURL, "MaxStreamingBitrate=8000000") {
 		t.Fatalf("expected HLS 8Mbps transcode stream first, got kind=%q url=%q", transcodeStream.URLKind, transcodeStream.StreamURL)
 	}
 	for _, sub := range transcodeStream.Subtitles {

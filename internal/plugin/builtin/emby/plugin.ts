@@ -4,6 +4,7 @@ import {
   ActiveConnection,
   apiRoot,
   AuthMode,
+  authorizeStreamOrigins,
   backdropUrl,
   buildApiUrl,
   buildEmbyHeaders,
@@ -21,6 +22,7 @@ import {
   embyRequest,
   fetchUserViews,
   formatEpisodeCode,
+  formatEpisodeLabel,
   getActiveConn,
   getActiveToken,
   getCachedItemSummary,
@@ -291,15 +293,23 @@ function extractVideoSpecs(item: EmbyItem): string[] {
 }
 
 function itemContentKind(item: EmbyItem): string {
-  switch ((item.Type || "").toLowerCase()) {
+  const type = (item.Type || "").toLowerCase();
+  if (type === "boxset") return "boxset";
+  const genres = Array.isArray(item.Genres) ? item.Genres.join(" ").toLowerCase() : "";
+  const isAnime = /动画|动漫|anime|animation/.test(genres);
+  const isVariety = /综艺|真人秀|脱口秀|相声|variety|reality/.test(genres);
+  const isDoc = /纪录|记录|documentary/.test(genres);
+  switch (type) {
     case "movie":
+      if (isAnime) return "anime_movie";
+      if (isDoc) return "documentary";
       return "movie";
     case "series":
-      return "series";
     case "episode":
-      return "episode";
-    case "boxset":
-      return "boxset";
+      if (isAnime) return "anime";
+      if (isVariety) return "variety";
+      if (isDoc) return "documentary";
+      return "tv";
     default:
       return "video";
   }
@@ -309,7 +319,8 @@ function mapEmbyItemToCard(conn: ActiveConnection, item: EmbyItem, opts?: { land
   cacheItemSummary(item);
 
   const isEpisode = item.Type === "Episode";
-  const epCode = isEpisode ? formatEpisodeCode(item.ParentIndexNumber, item.IndexNumber) : "";
+  const cardEpNum = isEpisode ? resolveEpisodeNumber(item, 0) : 0;
+  const epCode = isEpisode ? formatEpisodeLabel(item.ParentIndexNumber, cardEpNum) : "";
   const title = isEpisode && item.SeriesName ? item.SeriesName : item.Name;
   const specs = extractVideoSpecs(item);
   const posSec = ticksToSec(item.UserData?.PlaybackPositionTicks);
@@ -319,7 +330,8 @@ function mapEmbyItemToCard(conn: ActiveConnection, item: EmbyItem, opts?: { land
 
   const remarkParts: string[] = [];
   if (epCode) {
-    remarkParts.push(item.Name ? `${epCode} · ${item.Name}` : epCode);
+    const epName = cleanEpisodeDisplayName(item.Name, cardEpNum, item.ParentIndexNumber);
+    remarkParts.push(epName ? `${epCode} · ${epName}` : epCode);
   } else if (item.Type === "BoxSet" && (item.ChildCount || item.RecursiveItemCount)) {
     remarkParts.push(`共 ${item.ChildCount || item.RecursiveItemCount} 部`);
   } else if (specs.length > 0) {
@@ -1336,7 +1348,15 @@ export async function detail(itemId: string) {
     poster_url: primaryPosterUrl(conn, rel),
   }));
 
-  const totalCount = item.RecursiveItemCount || item.ChildCount || 0;
+  let totalCount = item.RecursiveItemCount || item.ChildCount || 0;
+  if (item.Type === "Episode" && item.SeriesId) {
+    const series = await embyRequest<EmbyItem>(conn, `/Users/${encodeURIComponent(conn.userId)}/Items/${encodeURIComponent(item.SeriesId)}`, {
+      query: { Fields: DEFAULT_ITEM_FIELDS },
+    }).catch(() => null);
+    if (series) {
+      totalCount = series.RecursiveItemCount || series.ChildCount || totalCount;
+    }
+  }
   let episodeProgressText = "";
   if (item.Type === "Series" && totalCount > 0) {
     episodeProgressText = `共 ${totalCount} 集`;
@@ -1359,9 +1379,59 @@ export async function detail(itemId: string) {
   };
 }
 
-function formatEpisodeTitle(ep: EmbyItem, num: number): string {
-  const numLabel = `E${pad2(num)}`;
-  const base = ep.Name ? `${numLabel} ${ep.Name}` : numLabel;
+function parseEpisodeNumberFromName(name: string): number {
+  const raw = (name || "").trim();
+  if (!raw) return 0;
+  let m = raw.match(/^第\s*\d+\s*季\s*第\s*(\d+)\s*[集话話回期]/) || raw.match(/^第\s*(\d+)\s*[集话話回期]/);
+  if (m) return Number.parseInt(m[1], 10) || 0;
+  m = raw.match(/^S\d+\s*[._-]?\s*E(\d+)\b/i) || raw.match(/^EP?\s*[._-]?\s*(\d+)\b/i);
+  if (m) return Number.parseInt(m[1], 10) || 0;
+  m = raw.match(/^(\d+)\s*[集话話回]/);
+  if (m) return Number.parseInt(m[1], 10) || 0;
+  return 0;
+}
+
+function resolveEpisodeNumber(ep: EmbyItem, fallback: number): number {
+  if (typeof ep.IndexNumber === "number" && ep.IndexNumber > 0) return ep.IndexNumber;
+  const fromName = parseEpisodeNumberFromName(ep.Name || "");
+  if (fromName > 0) return fromName;
+  return fallback > 0 ? fallback : 1;
+}
+
+// Remove an episode-number marker from the server-provided episode name when
+// it duplicates the unified code prefix (e.g. Name "第 1 集" + code S01E01).
+// Titles with real wording after the marker keep the wording only.
+function cleanEpisodeDisplayName(name: string | undefined, num: number, seasonNum?: number): string {
+  let raw = (name || "").trim();
+  if (!raw) return "";
+  const stripOnce = (re: RegExp): boolean => {
+    const m = raw.match(re);
+    if (!m) return false;
+    raw = raw.slice(m[0].length).replace(/^[\s·\-—:.、|]+/, "").trim();
+    return true;
+  };
+  const marker = `0*${num}`;
+  const seasonMarker = seasonNum !== undefined && seasonNum > 0 ? `第\\s*${seasonNum}\\s*季\\s*` : "";
+  const sameNumber =
+    new RegExp(`^${seasonMarker}第\\s*${marker}\\s*[集话話回](?![\\d])`).test(raw) ||
+    new RegExp(`^E(?:P)?\\s*${marker}(?![\\d])`, "i").test(raw) ||
+    new RegExp(`^S\\d+\\s*[._-]?\\s*E${marker}(?![\\d])`, "i").test(raw);
+  if (sameNumber) {
+    stripOnce(new RegExp(`^${seasonMarker}第\\s*${marker}\\s*[集话話回]`)) ||
+      stripOnce(new RegExp(`^S\\d+\\s*[._-]?\\s*E${marker}(?![\\d])`, "i")) ||
+      stripOnce(new RegExp(`^E(?:P)?\\s*${marker}(?![\\d])`, "i")) ||
+      stripOnce(new RegExp(`^第\\s*${marker}\\s*[集话話回]`));
+  }
+  // Pure generic names such as "Episode 2" or "第2集" with no wording left are
+  // equivalent to the numeric prefix itself.
+  if (/^第\s*\d+\s*[集话話回]$/.test(raw) || /^EP?\s*\d+$/i.test(raw)) return "";
+  return raw;
+}
+
+function formatEpisodeTitle(ep: EmbyItem, seasonNum: number | undefined, num: number): string {
+  const code = formatEpisodeLabel(seasonNum, num) || `第${num}集`;
+  const name = cleanEpisodeDisplayName(ep.Name, num, seasonNum);
+  const base = name ? `${code} ${name}` : code;
   const pct = calcProgressPercent(ep.UserData, ep.RunTimeTicks || ep.MediaSources?.[0]?.RunTimeTicks);
   if (ep.UserData?.Played) {
     return `${base} · 已看`;
@@ -1387,7 +1457,7 @@ function formatSingleMovieTitle(item: EmbyItem): string {
 export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
   const conn = getActiveConn();
   if (!conn) return [];
-  const id = (itemId || "").trim();
+  let id = (itemId || "").trim();
   if (!id) return [];
 
   let item = getCachedItemSummary(id);
@@ -1396,6 +1466,17 @@ export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
       query: { Fields: DEFAULT_ITEM_FIELDS },
     });
     cacheItemSummary(item);
+  }
+
+  if (item.Type === "Episode" && item.SeriesId) {
+    const series = await embyRequest<EmbyItem>(conn, `/Users/${encodeURIComponent(conn.userId)}/Items/${encodeURIComponent(item.SeriesId)}`, {
+      query: { Fields: DEFAULT_ITEM_FIELDS },
+    }).catch(() => null);
+    if (series && series.Type === "Series") {
+      item = series;
+      id = series.Id;
+      cacheItemSummary(item);
+    }
   }
 
   if (item.Type === "Series") {
@@ -1428,8 +1509,8 @@ export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
       cacheItemSummary(ep);
       episodeOrder.push(ep.Id);
 
-      const sNum = ep.ParentIndexNumber ?? 1;
-      const eNum = ep.IndexNumber || idx + 1;
+      const sNum = ep.ParentIndexNumber;
+      const eNum = resolveEpisodeNumber(ep, idx + 1);
       const track =
         (ep.SeasonId && seasonNameById.get(ep.SeasonId)) ||
         seasonNameByNum.get(sNum) ||
@@ -1445,8 +1526,8 @@ export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
         id: ep.Id,
         number: eNum,
         track,
-        key: formatEpisodeCode(sNum, eNum),
-        title: formatEpisodeTitle(ep, eNum),
+        key: formatEpisodeCode(sNum || 1, eNum),
+        title: formatEpisodeTitle(ep, sNum, eNum),
         token: ep.Id,
         playback_count: Array.isArray(ep.MediaSources) && ep.MediaSources.length > 0 ? ep.MediaSources.length : 1,
         duration_sec: durSec,
@@ -1486,14 +1567,15 @@ export async function allEpisodes(itemId: string): Promise<EpisodeItem[]> {
   }
 
   const durTicks = item.RunTimeTicks || item.MediaSources?.[0]?.RunTimeTicks;
-  const eNum = item.IndexNumber || 1;
+  const eNum = resolveEpisodeNumber(item, 1);
+  const sNum = item.ParentIndexNumber;
   return [
     {
       id: item.Id,
       number: eNum,
-      track: item.Type === "Episode" ? (item.SeasonName || `第 ${item.ParentIndexNumber || 1} 季`) : "正片",
-      key: item.Type === "Episode" ? formatEpisodeCode(item.ParentIndexNumber, item.IndexNumber) : "movie",
-      title: item.Type === "Episode" ? formatEpisodeTitle(item, eNum) : formatSingleMovieTitle(item),
+      track: item.Type === "Episode" ? (item.SeasonName || `第 ${sNum || 1} 季`) : "正片",
+      key: item.Type === "Episode" ? formatEpisodeCode(sNum || 1, eNum) : "movie",
+      title: item.Type === "Episode" ? formatEpisodeTitle(item, sNum, eNum) : formatSingleMovieTitle(item),
       token: item.Id,
       playback_count: Array.isArray(item.MediaSources) && item.MediaSources.length > 0 ? item.MediaSources.length : 1,
       duration_sec: ticksToSec(durTicks),
@@ -1680,18 +1762,96 @@ function formatSubtitleLabel(s: EmbyMediaStream, fmt: string): string {
 }
 
 function mediaSourceVersionLabel(ms: EmbyMediaSource, index: number): string {
-  if (ms.Name && ms.Name.trim()) return ms.Name.trim();
-  const video = (ms.MediaStreams || []).find((s) => s.Type === "Video");
+  const streams = Array.isArray(ms.MediaStreams) ? ms.MediaStreams : [];
+  const video = streams.find((x) => x && x.Type === "Video");
+  const audio = streams.find((x) => x && x.Type === "Audio" && x.IsDefault) || streams.find((x) => x && x.Type === "Audio");
   const parts: string[] = [];
+
   if (video) {
-    if ((video.Width || 0) >= 3800 || (video.Height || 0) >= 2000) parts.push("4K");
-    else if ((video.Width || 0) >= 1900 || (video.Height || 0) >= 1000) parts.push("1080p");
-    else if ((video.Width || 0) >= 1200 || (video.Height || 0) >= 700) parts.push("720p");
-    if (video.Codec) parts.push(video.Codec.toUpperCase());
+    const w = video.Width || 0;
+    const h = video.Height || 0;
+    const vParts: string[] = [];
+    if (w >= 3800 || h >= 2000) vParts.push("4K");
+    else if (w >= 1900 || h >= 1000) vParts.push("1080p");
+    else if (w >= 1200 || h >= 700) vParts.push("720p");
+    const range = `${video.VideoRangeType || ""} ${video.VideoRange || ""} ${video.DisplayTitle || ""}`.toLowerCase();
+    if (range.includes("dovi") || range.includes("dolby vision")) vParts.push("DoVi");
+    else if (range.includes("hdr")) vParts.push("HDR");
+    const vcodec = (video.Codec || "").toLowerCase();
+    if (vcodec === "hevc" || vcodec === "h265") vParts.push("HEVC");
+    else if (vcodec === "h264" || vcodec === "avc") vParts.push("H.264");
+    else if (vcodec === "av1") vParts.push("AV1");
+    else if (vcodec === "vp9") vParts.push("VP9");
+    else if (vcodec) vParts.push(vcodec.toUpperCase());
+    if (vParts.length > 0) parts.push(vParts.join(" "));
   }
-  if (ms.Container) parts.push(normalizeContainer(ms.Container).toUpperCase());
-  return parts.length > 0 ? parts.join(" ") : `片源 ${index + 1}`;
+
+  if (audio) {
+    const acodec = (audio.Codec || "").toLowerCase();
+    let aname = acodec.toUpperCase();
+    if (acodec === "eac3" || acodec === "e-ac-3") aname = "EAC3";
+    else if (acodec === "ac3" || acodec === "ac-3") aname = "AC3";
+    else if (acodec === "truehd") aname = "TrueHD";
+    else if (acodec.startsWith("dts")) aname = "DTS";
+    else if (acodec === "aac") aname = "AAC";
+    else if (acodec.startsWith("pcm")) aname = "PCM";
+    else if (acodec === "flac") aname = "FLAC";
+    else if (acodec === "opus") aname = "OPUS";
+    const channelText = audioChannelText(audio);
+    const audioParts: string[] = [];
+    if (aname) audioParts.push(aname);
+    if (channelText) audioParts.push(channelText);
+    const profile = `${audio.Profile || ""} ${audio.DisplayTitle || ""} ${audio.Title || ""}`.toLowerCase();
+    if (profile.includes("atmos")) audioParts.push("Atmos");
+    if (audioParts.length > 0) parts.push(audioParts.join(" "));
+  }
+
+  if (ms.Size && ms.Size >= 1_000_000_000) {
+    parts.push(`${(ms.Size / 1_000_000_000).toFixed(1)}G`);
+  } else if (ms.Size && ms.Size >= 1_000_000) {
+    parts.push(`${Math.round(ms.Size / 1_000_000)}M`);
+  }
+
+  if (parts.length > 0) return parts.join(" · ");
+  const fallback = mediaSourceContainerLabel(ms.Container);
+  return fallback || `片源 ${index + 1}`;
 }
+
+function audioChannelText(audio: EmbyMediaStream): string {
+  const raw = (audio.ChannelLayout || "").trim();
+  if (raw) {
+    const m = raw.match(/^([0-9]+(?:\.[0-9]+)?)/);
+    if (m) return m[1];
+  }
+  switch (audio.Channels) {
+    case 1:
+      return "1.0";
+    case 2:
+      return "2.0";
+    case 6:
+      return "5.1";
+    case 8:
+      return "7.1";
+    default:
+      return audio.Channels ? `${audio.Channels}ch` : "";
+  }
+}
+
+function mediaSourceContainerLabel(container?: string): string {
+  const c = normalizeContainer(container || "");
+  switch (c) {
+    case "matroska":
+    case "mkv":
+      return "MKV";
+    case "mp4":
+      return "MP4";
+    case "ts":
+      return "TS";
+    default:
+      return c ? c.toUpperCase() : "";
+  }
+}
+
 
 function buildHlsUrl(
   conn: ActiveConnection,
@@ -1719,7 +1879,7 @@ function buildHlsUrl(
     return u.toString();
   }
 
-  return buildApiUrl(conn, `/videos/${encodeURIComponent(itemId)}/master.m3u8`, {
+  return buildApiUrl(conn, `/Videos/${encodeURIComponent(itemId)}/master.m3u8`, {
     MediaSourceId: ms.Id,
     PlaySessionId: playSessionId,
     DeviceId: getOrCreateDeviceId(),
@@ -1948,7 +2108,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
 
     if (ms.SupportsDirectPlay !== false) {
       const container = normalizeContainer(ms.Container);
-      const directUrl = buildApiUrl(conn, `/videos/${encodeURIComponent(itemId)}/stream.${container}`, {
+      const directUrl = buildApiUrl(conn, `/Videos/${encodeURIComponent(itemId)}/stream.${container}`, {
         Static: true,
         MediaSourceId: ms.Id,
         PlaySessionId: playSessionId,
@@ -1985,7 +2145,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
       lines.push({
         id: `hls1080:${ms.Id}`,
         provider_id: `hls1080:${ms.Id}`,
-        label: mediaSources.length > 1 && i > 0 ? `服务器转码 1080p · ${verLabel}` : "服务器转码 1080p",
+        label: mediaSources.length > 1 && i > 0 ? `服务器转码 · 1080p · ${verLabel}` : "服务器转码 · 1080p",
         url: hls1080Url,
         url_kind: "hls",
         preference_weight: (directFirst ? 60 : 100) - i * 5,
@@ -2000,7 +2160,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
       lines.push({
         id: `hls720:${ms.Id}`,
         provider_id: `hls720:${ms.Id}`,
-        label: mediaSources.length > 1 && i > 0 ? `服务器转码 720p · ${verLabel}` : "服务器转码 720p",
+        label: mediaSources.length > 1 && i > 0 ? `服务器转码 · 720p · ${verLabel}` : "服务器转码 · 720p",
         url: hls720Url,
         url_kind: "hls",
         preference_weight: (directFirst ? 50 : 90) - i * 5,
@@ -2041,6 +2201,8 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
     if (exact) selectedLine = exact;
   }
 
+  await authorizeStreamOrigins([...lines.map((l) => l.url), selectedLine.url], token);
+
   let prevToken = "";
   let nextToken = "";
   if (item?.SeriesId) {
@@ -2052,9 +2214,12 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
     }
   }
 
+  const displayNum = item?.Type === "Episode" ? resolveEpisodeNumber(item, 1) : 0;
+  const displaySeason = item?.ParentIndexNumber;
+  const displayEpisodeName = item?.Type === "Episode" ? cleanEpisodeDisplayName(item.Name, displayNum, displaySeason) : (item?.Name || "");
   const displayName = item
     ? item.Type === "Episode" && item.SeriesName
-      ? `${item.SeriesName} ${formatEpisodeCode(item.ParentIndexNumber, item.IndexNumber)} ${item.Name}`.trim()
+      ? `${item.SeriesName} ${formatEpisodeLabel(displaySeason, displayNum)} ${displayEpisodeName}`.trim()
       : item.Name
     : itemId;
 
@@ -2064,7 +2229,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
   return {
     itemId,
     displayName,
-    episodeNumber: item?.IndexNumber || 1,
+    episodeNumber: item?.Type === "Episode" ? displayNum : (item?.IndexNumber || 1),
     prevToken,
     nextToken,
     lines,

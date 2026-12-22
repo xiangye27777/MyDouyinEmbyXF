@@ -1613,12 +1613,41 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 			}
 			p.homePreload.stalled = p.manifest.HomePreload && more &&
 				(p.homeCursor == cursor || len(p.homePreload.seen) == before)
+			a.pluginSyncHistoryKindsFromHome(p)
 			a.pluginFillReading(p)
 			if !more {
 				a.pluginSyncReading(p, true)
 			}
 		})
 	}()
+}
+
+// pluginSyncHistoryKindsFromHome refreshes legacy history entries (saved
+// before content kinds were split into tv/anime/movie/documentary) using the
+// matching cards already loaded in the home feed, without touching progress.
+func (a *app) pluginSyncHistoryKindsFromHome(p *pluginApp) {
+	if p == nil || p.hist == nil || len(p.homeSections) == 0 {
+		return
+	}
+	byID := make(map[string]plugin.CatalogCard)
+	for _, sec := range p.homeSections {
+		for _, c := range sec.Cards {
+			if c.ID != "" && c.ContentKind != "" {
+				byID[c.ID] = c
+			}
+		}
+	}
+	for _, e := range p.hist.List() {
+		card, ok := byID[e.VariantID]
+		if !ok && e.EpisodeID != "" {
+			card, ok = byID[e.EpisodeID]
+		}
+		if !ok || card.ContentKind == "" || card.ContentKind == e.ContentKind {
+			continue
+		}
+		e.ContentKind = card.ContentKind
+		p.hist.Put(e)
+	}
 }
 
 func (a *app) pluginLoadChannelsFor(p *pluginApp, force bool) {
@@ -2600,8 +2629,14 @@ func pluginKindLabel(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "movie":
 		return "电影"
-	case "series":
-		return "剧集"
+	case "anime_movie":
+		return "动画电影"
+	case "series", "tv", "episode":
+		return "电视剧"
+	case "documentary":
+		return "纪录片"
+	case "boxset":
+		return "合集"
 	case "anime":
 		return "动漫"
 	case "variety":

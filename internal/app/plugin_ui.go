@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"hash/fnv"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -1219,6 +1220,67 @@ func (a *app) pluginHomeHead(c *ui.Context, p *pluginApp) {
 	})
 }
 
+
+func pluginHistoryEpisodeBadge(e plugin.HistoryEntry) string {
+	badge := strings.TrimSpace(e.EpisodeTitle)
+	if badge == "" {
+		return ""
+	}
+	// New Chinese format already (第1季 第1集 ... / 第1集 ...).
+	if regexp.MustCompile(`^第\s*\d+\s*季\s*第\s*\d+\s*[集话話回期]|^第\s*\d+\s*[集话話回期]`).MatchString(badge) {
+		return badge
+	}
+	// Old SxxExx labels -> 第N季 第M集.
+	sRe := regexp.MustCompile(`^S(\d+)\s*E(\d+)(?:\s*第\s*0*\d+\s*[集话話回])?(.*)$`)
+	if m := sRe.FindStringSubmatch(badge); m != nil {
+		season, epNum := strings.TrimLeft(m[1], "0"), strings.TrimLeft(m[2], "0")
+		if season == "" {
+			season = "0"
+		}
+		if epNum == "" {
+			epNum = "0"
+		}
+		code := fmt.Sprintf("第%v集", epNum)
+		if season != "0" {
+			code = fmt.Sprintf("第%v季 %s", season, code)
+		}
+		rest := strings.TrimLeft(m[3], " \t·-—:.、|")
+		if rest != "" {
+			if regexp.MustCompile(`^\d*%|^已看`).MatchString(rest) {
+				return code + " · " + rest
+			}
+			return code + " " + rest
+		}
+		return code
+	}
+	// Old bare E01 labels -> 第1季 第1集 (season was not recorded in old entries).
+	eRe := regexp.MustCompile(`^E(\d+)(?:\s*第\s*0*\d+\s*[集话話回])?(.*)$`)
+	if m := eRe.FindStringSubmatch(badge); m != nil {
+		n := e.EpisodeNum
+		if n <= 0 {
+			n, _ = strconv.Atoi(m[1])
+		}
+		rest := strings.TrimLeft(m[2], " \t·-—:.、|")
+		code := fmt.Sprintf("第%d季 第%d集", 1, n)
+		if rest != "" {
+			if regexp.MustCompile(`^\d*%|^已看`).MatchString(rest) {
+				return code + " · " + rest
+			}
+			return code + " " + rest
+		}
+		return code
+	}
+	return badge
+}
+
+func pad2Int(s string) string {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return s
+	}
+	return fmt.Sprintf("%02d", n)
+}
+
 func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []plugin.HistoryEntry, cardW float32) {
 	prefix := "pl-" + p.id
 	railTitle := onOff(isRadioPlugin(p), "最近收听", "继续观看")
@@ -1234,7 +1296,7 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 				wrap := ui.Box(c.Key(key + ":wrap")).Width(cardW)
 				hovered := wrap.Hovered()
 				wrap.Children(func() {
-					badge := e.EpisodeTitle
+					badge := pluginHistoryEpisodeBadge(e)
 					if badge == "" && e.EpisodeNum > 0 {
 						badge = fmt.Sprintf("第%d集", e.EpisodeNum)
 					}

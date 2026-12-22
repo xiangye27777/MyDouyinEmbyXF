@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"hash/fnv"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -1219,6 +1220,63 @@ func (a *app) pluginHomeHead(c *ui.Context, p *pluginApp) {
 	})
 }
 
+
+// pluginHistoryEpisodeBadge normalizes cached history labels written by older
+// builds (E01 ...) to the current SxxExx format so the portrait continue rail
+// matches cards and the episode list.
+func pluginHistoryEpisodeBadge(e plugin.HistoryEntry) string {
+	badge := strings.TrimSpace(e.EpisodeTitle)
+	// Plate entries saved from a series detail page carry the series content
+	// kind but still hold an episode title (E01 / 第 1 集); normalize those too.
+	if badge == "" {
+		return ""
+	}
+	re := regexp.MustCompile(`^E(\d+)(?:\s*第\s*0*\d+\s*[集话話回])?(.*)$`)
+	a := regexp.MustCompile(`^S(\d+)\s*E(\d+)(?:\s*第\s*0*\d+\s*[集话話回])?(.*)$`)
+	if m := a.FindStringSubmatch(badge); m != nil {
+		season, epNum := m[1], m[2]
+		rest := strings.TrimLeft(m[3], " \t·-—:.、|")
+		if rest != "" {
+			sep := " "
+			if regexp.MustCompile(`^\d*%|^已看`).MatchString(rest) {
+				sep = " · "
+			}
+			return "S" + pad2Int(season) + "E" + pad2Int(epNum) + sep + rest
+		}
+		return "S" + pad2Int(season) + "E" + pad2Int(epNum)
+	}
+	if m := re.FindStringSubmatch(badge); m != nil {
+		n := e.EpisodeNum
+		if n <= 0 {
+			n, _ = strconv.Atoi(m[1])
+		}
+		rest := strings.TrimLeft(m[2], " \t·-—:.、|")
+		if rest == "" {
+			// Generic-only old titles were "E01 第 1 集"; drop the duplicated marker.
+			if mm := regexp.MustCompile(`^第\s*0*\d+\s*[集话話回]`).FindStringIndex(m[2]); mm != nil {
+				rest = strings.TrimLeft(strings.TrimSpace(m[2][mm[1]:]), " \t")
+			}
+		}
+		code := fmt.Sprintf("S01E%02d", n)
+		if rest != "" {
+			if regexp.MustCompile(`^\d*%|^已看`).MatchString(rest) {
+				return code + " · " + rest
+			}
+			return code + " " + rest
+		}
+		return code
+	}
+	return badge
+}
+
+func pad2Int(s string) string {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return s
+	}
+	return fmt.Sprintf("%02d", n)
+}
+
 func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []plugin.HistoryEntry, cardW float32) {
 	prefix := "pl-" + p.id
 	railTitle := onOff(isRadioPlugin(p), "最近收听", "继续观看")
@@ -1234,7 +1292,7 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 				wrap := ui.Box(c.Key(key + ":wrap")).Width(cardW)
 				hovered := wrap.Hovered()
 				wrap.Children(func() {
-					badge := e.EpisodeTitle
+					badge := pluginHistoryEpisodeBadge(e)
 					if badge == "" && e.EpisodeNum > 0 {
 						badge = fmt.Sprintf("第%d集", e.EpisodeNum)
 					}

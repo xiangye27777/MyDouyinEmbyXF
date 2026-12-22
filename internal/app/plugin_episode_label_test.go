@@ -24,3 +24,22 @@ func TestPluginEpisodeShortUsesUniformCodePrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginHistoryEpisodeBadgeNormalizesOldLabels(t *testing.T) {
+	cases := []struct {
+		entry plugin.HistoryEntry
+		want  string
+	}{
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 事故 · 0%"}, "S01E01 事故 · 0%"},
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 105, EpisodeTitle: "E105 出发前跟你们说些事 · 61%"}, "S01E105 出发前跟你们说些事 · 61%"},
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集 · 0%"}, "S01E01 · 0%"},
+		{plugin.HistoryEntry{ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "S01E01 事故 · 23%"}, "S01E01 事故 · 23%"},
+		{plugin.HistoryEntry{ContentKind: "series", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集 · 0%"}, "S01E01 · 0%"},
+		{plugin.HistoryEntry{ContentKind: "movie", EpisodeNum: 1, EpisodeTitle: "电影"}, "电影"},
+	}
+	for _, tc := range cases {
+		if got := pluginHistoryEpisodeBadge(tc.entry); got != tc.want {
+			t.Fatalf("pluginHistoryEpisodeBadge(%+v) = %q, want %q", tc.entry, got, tc.want)
+		}
+	}
+}
